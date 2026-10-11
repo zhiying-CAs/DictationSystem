@@ -6,11 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap">
 <title>Spell Storm ⚡</title>
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap');
 /* === Kiosk / full-screen lockdown (for Jamf Single App Mode) === */
 *{
   -webkit-user-select:none;   /* no text selection / long-press copy */
@@ -108,6 +106,8 @@ body{display:flex;flex-direction:column;}
 .ctrl-main{flex:1.4;max-width:130px;background:linear-gradient(135deg,var(--g2),var(--g3));border-color:transparent;}
 .ctrl-main .label{color:rgba(255,255,255,0.85);}
 .ctrl-main:hover{background:linear-gradient(135deg,var(--g1),var(--g2));border-color:transparent;}
+.controls{gap:8px;}
+.ctrl-edge{flex:0.8;max-width:80px;padding:10px 8px;}
 
 /* BOTTOM BAR */
 .bottom-bar{display:flex;align-items:center;justify-content:space-between;margin-top:10px;flex-shrink:0;}
@@ -178,7 +178,9 @@ body{display:flex;flex-direction:column;}
 
 @media(max-width:380px){
   .lang-btn{font-size:10px;padding:6px 2px;}
-  .ctrl-btn{padding:8px 10px;}
+  .ctrl-btn{padding:8px 4px;}
+  .controls{gap:5px;}
+  .ctrl-btn .label{font-size:10px;}
 }
 
 @media(max-height:700px){
@@ -332,14 +334,20 @@ body{display:flex;flex-direction:column;}
 
   <!-- Controls -->
   <div class="controls">
+    <button class="ctrl-btn ctrl-edge" id="btnFirst" onclick="firstWord()">
+      <span class="icon">⏮</span><span class="label">First</span>
+    </button>
     <button class="ctrl-btn" id="btnPrev" onclick="prevWord()">
-      <span class="icon">⏮</span><span class="label">Prev</span>
+      <span class="icon">◀️</span><span class="label">Prev</span>
     </button>
     <button class="ctrl-btn ctrl-main" id="btnReplay" onclick="playCurrentWord()">
       <span class="icon">🔊</span><span class="label" style="color:white">Listen again</span>
     </button>
     <button class="ctrl-btn" id="btnNext" onclick="nextWord()">
-      <span class="icon">⏭</span><span class="label">Next</span>
+      <span class="icon">▶️</span><span class="label">Next</span>
+    </button>
+    <button class="ctrl-btn ctrl-edge" id="btnLast" onclick="lastWord()">
+      <span class="icon">⏭</span><span class="label">Last</span>
     </button>
   </div>
 
@@ -387,7 +395,7 @@ async function uPauseExit(){
 // Teacher skips this task (PIN already verified). Mark skipped, go to next task.
 async function uSkipTask(){
   try{ if(typeof stopTenseMusic==='function')stopTenseMusic(); if(typeof stopBgMusic==='function')stopBgMusic(); }catch(e){}
-  try{const q=new URLSearchParams({action:'updateRecord',record_id:(window.recordId||sessionStorage.getItem('ds_record_id')||''),status:'spell_storm_skipped',done_task:'0'}).toString();await fetch(API+'?'+q, {keepalive:true});}catch(e){}
+  try{const q=new URLSearchParams({action:'updateRecord',record_id:(window.recordId||sessionStorage.getItem('ds_record_id')||''),status:'spell_storm_skipped',done_task:'T1',resume_patch:JSON.stringify({display_mode:displayMode||'el'})}).toString();await fetch(API+'?'+q, {keepalive:true});}catch(e){}
   document.getElementById('uExitChoice').classList.remove('show');
   goNextTask();
 }
@@ -422,6 +430,7 @@ let selectedLang = null;
 let recordId     = '';
 let transOpen    = false;
 let exitTarget   = 'task';
+let geminiKey    = '';
 let repeatCount  = 3;
 let currentRepeat = 0;
 let autoTimer    = null;
@@ -452,6 +461,7 @@ let _audioUnlocked = false;
       : 'Units ' + setup.unit_from + '–' + setup.unit_to;
 
   // Get Gemini key from config
+  geminiKey = config.gemini_api_key || '';
 
   // Read teacher settings
   repeatCount = parseInt(setup.repeat_count) || 3;
@@ -496,9 +506,9 @@ let _audioUnlocked = false;
 
   buildLangGrid();
   buildModeLangGrid();
-  // Start preparing the first words' audio now, while the student picks a language
-  // (setTimeout = wait until the whole page script has loaded, otherwise ttsCache isn't ready yet)
-  setTimeout(()=>{ try{ words.slice(0,2).forEach(w=>{ if(!w.audio_file) fetchTTS(w.word); }); }catch(e){} }, 0);
+  // Start generating audio for the first 3 words NOW — while the student picks a display mode
+  // (setTimeout: wait until the whole script has loaded, so the audio cache exists)
+  setTimeout(()=>{ words.slice(0,3).forEach(w=>{ if(!w.audio_file) fetchTTS(w.word); }); }, 0);
   hideLoading();
   // Show display-mode picker (teacher's default pre-selected, student can change)
   await showDisplayModeModal();
@@ -572,8 +582,6 @@ function confirmDisplayMode(){
   displayMode = (modeLangSelection !== null) ? modeLangSelection : 'el';
   // Save so Task 3 flashcards show the same language the student chose here
   try{ sessionStorage.setItem('ds_display_mode', displayMode); }catch(e){}
-  // Remember the language choice in the record too, so a resumed session uses it
-  try{ api({action:'updateRecord',record_id:recordId,resume_patch:JSON.stringify({dm:displayMode})}).catch(()=>{}); }catch(e){}
   // Unlock audio for iOS/iPad (must happen inside this real user tap, or iOS blocks all playback)
   unlockAudio();
   document.getElementById('modeModal').classList.remove('show');
@@ -632,7 +640,7 @@ function showWord(idx){
   if(autoTimer){ clearTimeout(autoTimer); autoTimer=null; }
   const w = words[idx];
 
-  // Prefetch next word's audio in background (so it's ready & consistent)
+  // Prefetch the next 2 words' audio in background (so it's ready & consistent)
   for(let k=idx+1; k<=idx+2 && k<words.length; k++){
     if(!words[k].audio_file) fetchTTS(words[k].word);
   }
@@ -675,6 +683,8 @@ function showWord(idx){
 
   // Nav buttons
   document.getElementById('btnPrev').disabled = (idx === 0);
+  document.getElementById('btnFirst').disabled = (idx === 0);
+  document.getElementById('btnLast').disabled = (idx === words.length - 1);
   // Next stays enabled on the last word so the student can finish the task themselves.
   document.getElementById('btnNext').disabled = false;
   // On the final word, relabel Next → Finish
@@ -685,7 +695,7 @@ function showWord(idx){
     if(bnIcon)  bnIcon.textContent  = '🏁';
   } else {
     if(bnLabel) bnLabel.textContent = 'Next';
-    if(bnIcon)  bnIcon.textContent  = '⏭';
+    if(bnIcon)  bnIcon.textContent  = '▶️';
   }
 
   // Card animation
@@ -797,36 +807,41 @@ async function playAudio(w){
   });
 }
 
-// Pre-fetch and cache the voice for a word (returns blob URL or null).
-// If the same word is already being fetched (e.g. prefetch), reuse that request instead of asking twice.
-const ttsInflight = {};
+// Pre-fetch and cache TTS audio URL for a word (returns blob URL or null).
+// Requests in progress are shared, so a word is never generated twice at the same time.
+const ttsPending = {};
 function fetchTTS(word){
   if(ttsCache[word]) return Promise.resolve(ttsCache[word]);
-  if(ttsInflight[word]) return ttsInflight[word];
-  const p = fetchTTSNow(word).then(url=>{ delete ttsInflight[word]; if(url) ttsCache[word]=url; return url; });
-  ttsInflight[word] = p;
+  if(ttsPending[word]) return ttsPending[word];
+  const p = fetchTTSNow(word);
+  ttsPending[word] = p;
+  p.then(url=>{ delete ttsPending[word]; });
   return p;
 }
 async function fetchTTSNow(word){
-  const r = await serverTTS('word', word, 15000);
-  return r ? r.url : null;
-}
-
-// ===== Voice from the server (Apps Script → Gemini → saved in Google Drive) =====
-// Returns {url, dur} or null (then the page uses the iPad's own voice instead).
-async function serverTTS(kind, text, timeoutMs){
-  const ctrl  = (typeof AbortController!=='undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(()=>ctrl.abort(), timeoutMs||15000) : null;
-  try{
-    const r = await fetch(API, {method:'POST', body:new URLSearchParams({action:'tts', kind, text}), signal: ctrl?ctrl.signal:undefined});
-    const d = await r.json();
-    if(!d.success || !d.b64) return null;
-    const bin = atob(d.b64); const bytes = new Uint8Array(bin.length);
-    for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
-    const rate = bytes.length>44 ? (new DataView(bytes.buffer).getUint32(24,true) || 24000) : 24000;
-    return { url: URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})), dur: Math.max(0,(bytes.length-44)/2/rate) };
-  }catch(e){ return null; }
-  finally{ if(timer) clearTimeout(timer); }
+  const voice = config.gemini_voice || 'Zephyr';
+  const key   = config.gemini_api_key || geminiKey;
+  if(!key) return null;
+  try {
+    const prompt = `You are a warm, friendly primary school English teacher reading a spelling word aloud to a young learner. Say the single word "${word}" clearly, slowly, and gently, with natural human warmth — pronounce it the way a kind teacher would when helping a child spell it. Say only the word, nothing else.`;
+    const resp = await fetch(`${GEMINI_API_BASE}?key=${key}`,{
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        contents:[{parts:[{text:prompt}]}],
+        generationConfig:{responseModalities:['AUDIO'],
+          speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:voice}}}}
+      })
+    });
+    const data = await resp.json();
+    const b64  = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if(!b64) return null;
+    const binary=atob(b64); const bytes=new Uint8Array(binary.length);
+    for(let i=0;i<binary.length;i++) bytes[i]=binary.charCodeAt(i);
+    const wav=pcmToWav(bytes,24000,1,16);
+    const url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
+    ttsCache[word]=url;
+    return url;
+  } catch(e){ return null; }
 }
 
 async function playTTSPromise(word){
@@ -882,6 +897,19 @@ function nextWord(){
   if(currentIdx < words.length-1){ showWord(currentIdx+1); setTimeout(()=>playCurrentWord(),400); }
   else showResult();
 }
+// Jump straight to the first / last word (and read it aloud)
+function firstWord(){
+  if(autoTimer){ clearTimeout(autoTimer); autoTimer=null; }
+  if(currentIdx !== 0){ showWord(0); setTimeout(()=>playCurrentWord(),400); }
+}
+function lastWord(){
+  if(autoTimer){ clearTimeout(autoTimer); autoTimer=null; }
+  const last = words.length - 1;
+  if(currentIdx !== last){
+    if(!words[last].audio_file) fetchTTS(words[last].word);
+    showWord(last); setTimeout(()=>playCurrentWord(),400);
+  }
+}
 function togglePause(){
   isPaused = !isPaused;
   document.getElementById('pauseIcon').textContent  = isPaused ? '▶️' : '⏸';
@@ -902,7 +930,8 @@ function togglePause(){
 function showResult(){
   // Save words tested to sheet
   const wordIds = words.map(w=>w.word_id).join(',');
-  api({action:'updateRecord', record_id:recordId, words_tested:wordIds, status:'spell_storm_done', done_task:'0'}).catch(()=>{});
+  api({action:'updateRecord', record_id:recordId, words_tested:wordIds, status:'spell_storm_done',
+    done_task:'T1', resume_patch:JSON.stringify({display_mode:displayMode||'el'})});
 
   // Show result screen
   document.getElementById('resultScreen').classList.add('show');

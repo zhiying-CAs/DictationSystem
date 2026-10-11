@@ -6,11 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap">
 <title>Word Detective 🕵️</title>
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap');
 /* === Kiosk / full-screen lockdown (for Jamf Single App Mode) === */
 *{
   -webkit-user-select:none;   /* no text selection / long-press copy */
@@ -375,6 +373,9 @@ function sndWin(){[523,587,659,698,784,880,988,1047].forEach((f,i)=>tone(f,0.14,
     quizWords=pool.slice(0, Math.min(quizN, pool.length));
     sessionStorage.setItem('ds_quiz_words', JSON.stringify(quizWords));
   }
+  // Save this selection so Resume brings back exactly the same Word Partners & questions
+  api({action:'updateRecord',record_id:recordId,resume_patch:JSON.stringify({
+    at:'T5', session_ids:sessionWords.map(w=>w.word_id), quiz_ids:quizWords.map(w=>w.word_id)})});
   sessionWords = quizWords;
 
   // Build questions from rows that have passage + qns + synonym options
@@ -519,23 +520,6 @@ function startHighlightTimed(totalSeconds){
 }
 
 // Read passage aloud (cached TTS)
-// ===== Voice from the server (Apps Script → Gemini → saved in Google Drive) =====
-// Returns {url, dur} or null (then the page uses the iPad's own voice instead).
-async function serverTTS(kind, text, timeoutMs){
-  const ctrl  = (typeof AbortController!=='undefined') ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(()=>ctrl.abort(), timeoutMs||15000) : null;
-  try{
-    const r = await fetch(API, {method:'POST', body:new URLSearchParams({action:'tts', kind, text}), signal: ctrl?ctrl.signal:undefined});
-    const d = await r.json();
-    if(!d.success || !d.b64) return null;
-    const bin = atob(d.b64); const bytes = new Uint8Array(bin.length);
-    for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
-    const rate = bytes.length>44 ? (new DataView(bytes.buffer).getUint32(24,true) || 24000) : 24000;
-    return { url: URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})), dur: Math.max(0,(bytes.length-44)/2/rate) };
-  }catch(e){ return null; }
-  finally{ if(timer) clearTimeout(timer); }
-}
-
 const passageAudioCache={};
 const passageAudioDur={};   // exact audio duration (seconds) per passage text
 async function readPassage(){
@@ -548,8 +532,24 @@ async function readPassage(){
   try{
     let url=passageAudioCache[text];
     if(!url){
-      const r=await serverTTS('passage',text,45000);
-      if(r){ url=r.url; passageAudioCache[text]=url; passageAudioDur[text]=r.dur; }
+      const key=config.gemini_api_key||'';
+      const voice=config.gemini_voice||'Zephyr';
+      if(key){
+        const prompt=`You are a warm, friendly primary school English teacher reading a short story aloud to young learners. Read the following passage clearly, slowly, and expressively, with gentle human warmth and natural storytelling rhythm — pause naturally at commas and full stops, the way a caring teacher reads to children during story time. Read only the passage: "${text}"`;
+        const resp=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${key}`,{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:voice}}}}})});
+        const data=await resp.json();
+        const b64=data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if(b64){
+          const bin=atob(b64);const bytes=new Uint8Array(bin.length);
+          for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+          const wav=pcmToWav(bytes,24000,1,16);
+          url=URL.createObjectURL(new Blob([wav],{type:'audio/wav'}));
+          passageAudioCache[text]=url;
+          // Exact duration = samples / sampleRate. bytes = 16-bit mono PCM.
+          passageAudioDur[text] = (bytes.length/2) / 24000;
+        }
+      }
     }
     if(url){
       const a=new Audio(url);
@@ -627,7 +627,7 @@ function showResult(){
     score:score+'/'+total,
     wrong_words:answers.filter(a=>!a.isCorrect).map(a=>a.word.word_id).join(','),
     task5_results:answers.map(a=>a.word.word_id+':'+(a.isCorrect?'1':'0')).join(' '),
-    ...(passed?{task5_attempts:t5Attempts, done_task:'4'}:{}),
+    ...(passed?{task5_attempts:t5Attempts,done_task:'T5'}:{}),
     status:passed?'word_detective_done':'word_detective_failed'}, true);
 
   const ov=document.getElementById('resultOverlay');ov.classList.add('show');
