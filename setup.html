@@ -241,16 +241,6 @@ html,body{min-height:100vh;min-height:100dvh;font-family:'Nunito',sans-serif;bac
           </div>
         </div>
 
-        <div class="field">
-          <label>Times to read each word</label>
-          <select id="repeatCount">
-            <option value="1">1 time</option>
-            <option value="2">2 times</option>
-            <option value="3" selected>3 times (default)</option>
-            <option value="4">4 times</option>
-            <option value="5">5 times</option>
-          </select>
-        </div>
 
         <div class="field">
           <label>Word Partners — number to practise</label>
@@ -789,7 +779,7 @@ async function startSession(){
   const to      = document.getElementById('selUnitTo').value;
   const showDef = document.getElementById('showDefinition').value;
   const order   = document.getElementById('wordOrder').value;
-  const repeat  = parseInt(document.getElementById('repeatCount').value) || 3;
+  const repeat  = 1;   // Spell Storm reads each word once; students tap 🔊 to hear again
   let task3Colloc = 20;
   const collocSel = document.getElementById('numCollocations').value;
   if(collocSel==='custom'){

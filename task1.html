@@ -431,7 +431,7 @@ let recordId     = '';
 let transOpen    = false;
 let exitTarget   = 'task';
 let geminiKey    = '';
-let repeatCount  = 3;
+let repeatCount  = 1;   // read each word ONCE automatically; student taps to hear again
 let currentRepeat = 0;
 let autoTimer    = null;
 let displayMode  = null; // 'el' or lang code (zh, ms, id, vi, th, my, km, bn) — chosen once, applies to every word
@@ -464,7 +464,7 @@ let _audioUnlocked = false;
   geminiKey = config.gemini_api_key || '';
 
   // Read teacher settings
-  repeatCount = parseInt(setup.repeat_count) || 3;
+  repeatCount = 1;
 
   // Load words — use the EXACT list chosen in setup (already filtered + ordered)
   try {
@@ -764,7 +764,7 @@ async function playWordCycle(){
 
   // Update repeat counter display
   const tap = document.querySelector('.tap-hint');
-  if(tap) tap.textContent = `🔊 ${currentRepeat} / ${repeatCount}`;
+  if(tap) tap.textContent = '';
 
   btn.classList.add('playing');
   document.getElementById('wordCard').classList.add('playing');
