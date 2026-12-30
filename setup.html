@@ -8,7 +8,6 @@
 <meta name="mobile-web-app-capable" content="yes">
 <title>Setup — Dictation System</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap');
 /* === Kiosk / full-screen lockdown (for Jamf Single App Mode) === */
 *{
   -webkit-user-select:none;   /* no text selection / long-press copy */
@@ -26,6 +25,7 @@ input,textarea,select{
 html,body{-ms-overflow-style:none;scrollbar-width:none;}
 /* (scroll-blocking rules removed — scrolling must work normally on phones too) */
 
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap');
 :root {
   --g1:#1E5C1E;--g2:#2D7D2D;--g3:#4A9A3A;--g4:#6AAF45;--g5:#8DC63F;--g6:#C5E8A0;--g7:#EAF7D8;
   --white:#FFFFFF;--text:#1A3A1A;--muted:#5A7A5A;--border:#C8E6B0;
@@ -241,6 +241,16 @@ html,body{min-height:100vh;min-height:100dvh;font-family:'Nunito',sans-serif;bac
           </div>
         </div>
 
+        <div class="field">
+          <label>Times to read each word</label>
+          <select id="repeatCount">
+            <option value="1">1 time</option>
+            <option value="2">2 times</option>
+            <option value="3" selected>3 times (default)</option>
+            <option value="4">4 times</option>
+            <option value="5">5 times</option>
+          </select>
+        </div>
 
         <div class="field">
           <label>Word Partners — number to practise</label>
@@ -339,6 +349,9 @@ const API = 'https://script.google.com/macros/s/AKfycbw76QSB-lv4pA-6s_m6vNk_oGEd
 
 let seriesLevels = [];
 let allUnits     = [];
+let resumeRecordId = '';   // set when resuming an existing session
+let resumeStatus   = '';   // that record's last status, to know which task to continue from
+let selectedHalf = 'all'; // deprecated, kept for resume compatibility
 let teacherUnlocked = false;
 let config = {};
 let wordCount = 0;
@@ -439,6 +452,10 @@ async function loadAll(){
 
     renderTaskOrder();
 
+    // Check resume
+    const resume = JSON.parse(sessionStorage.getItem('ds_resume')||'null');
+    if(resume){ await applyResume(resume); }
+
   } catch(e){ showMsg('Connection error. Please refresh.','error'); }
   hideLoading();
 }
@@ -479,47 +496,15 @@ async function onLevelChange(){
 
   showLoading('Loading units...');
   try {
-    // ONE call gets every primary word of this level → units + word counts come from it
-    // (no separate getUnits call, and changing units later needs no server call at all)
-    const words = await loadLevelWords(series, level);
-    allUnits = sortedUnitsFrom(words);
-    if(allUnits.length){
+    const res = await api({action:'getUnits', series, level});
+    if(res.success && res.data.length){
+      allUnits = res.data;
       populateUnits();
     } else {
       showMsg('No words found for this level yet.','warn');
     }
   } catch(e){ showMsg('Connection error.','error'); }
   hideLoading();
-}
-
-async function loadLevelWords(series, level){
-  const cacheKey = series+'|'+level;
-  if(!_wordCountCache[cacheKey]){
-    const res = await api({action:'getWords',series,level,unit_from:'__ALL__',unit_to:'__ALL__',half:'all',mode:'primary'});
-    if(!res.success) throw new Error(res.error||'load failed');
-    _wordCountCache[cacheKey] = res.data || [];
-  }
-  return _wordCountCache[cacheKey];
-}
-
-function sortedUnitsFrom(words){
-  const list=[]; const seen=new Set();
-  words.forEach(w=>{const u=String(w.unit).trim();if(u!==''&&!seen.has(u)){seen.add(u);list.push(u);}});
-  return list.sort((a,b)=>{const na=parseInt(a),nb=parseInt(b);if(!isNaN(na)&&!isNaN(nb))return na-nb;return a.localeCompare(b);});
-}
-
-// Start downloading the Word Partner rows in the background as soon as the units are picked,
-// so pressing Start doesn't have to wait for them.
-let _collocPrefetch = {};
-function prefetchColloc(series, level, from, to){
-  const key = [series,level,from,to].join('|');
-  if(!_collocPrefetch[key]){
-    _collocPrefetch[key] = api({action:'getWords',series,level,unit_from:from,unit_to:to,half:'all',mode:'all'})
-      .then(r => (r && r.success) ? r.data : null)
-      .catch(() => null);
-    _collocPrefetch[key].then(d => { if(!d) delete _collocPrefetch[key]; });
-  }
-  return _collocPrefetch[key];
 }
 
 function populateUnits(){
@@ -633,7 +618,6 @@ async function onUnitChange(){
   if(fi>ti){ showMsg('⚠️ "From" unit must come before "To" unit.','warn'); document.getElementById('wordCount').style.display='none'; return; }
   clearMsg();
 
-  prefetchColloc(series, level, from, to);
   await updateWordCount();
 }
 
@@ -655,17 +639,24 @@ async function updateWordCount(){
 let _selectedWords = [];  // the exact words that will be tested (after range filter)
 
 async function doWordCount(series,level,from,to){
+  const cacheKey = series+'|'+level;
   try {
-    const all = await loadLevelWords(series, level);
+    if(!_wordCountCache[cacheKey]){
+      const res = await api({action:'getWords',series,level,unit_from:'__ALL__',unit_to:'__ALL__',half:'all',mode:'primary'});
+      _wordCountCache[cacheKey] = (res.success && res.data) ? res.data : [];
+    }
+    const all = _wordCountCache[cacheKey];
 
-    // Sorted unique unit list (same as backend)
-    const unitsSet = sortedUnitsFrom(all);
+    // Build sorted unique unit list (same as backend)
+    const unitsSet=[]; const seen=new Set();
+    all.forEach(w=>{const u=String(w.unit);if(!seen.has(u)){seen.add(u);unitsSet.push(u);}});
+    unitsSet.sort((a,b)=>{const na=parseInt(a),nb=parseInt(b);if(!isNaN(na)&&!isNaN(nb))return na-nb;return a.localeCompare(b);});
 
     const fromIdx=unitsSet.indexOf(String(from));
     const toIdx=unitsSet.indexOf(String(to));
     const validUnits=new Set(unitsSet.slice(fromIdx>=0?fromIdx:0, toIdx>=0?toIdx+1:unitsSet.length));
 
-    let inRange = all.filter(w=>validUnits.has(String(w.unit).trim()));
+    let inRange = all.filter(w=>validUnits.has(String(w.unit)));
 
     // Word range filter (single unit only)
     if(String(from)===String(to) && rangeMode==='range' && inRange.length>0){
@@ -770,6 +761,33 @@ document.addEventListener('DOMContentLoaded',()=>{
   });
 });
 
+// Friendly name of the next task to continue to (for the button label)
+function nextTaskLabelFromStatus(status){
+  const names={0:'Spell Storm',1:'Word Hunt',2:'Word Partners',3:'Mind Check',4:'Word Detective'};
+  const page=nextTaskPageFromStatus(status);
+  const idx={'task1.html':0,'task2.html':1,'task3.html':2,'task4.html':3,'task5.html':4}[page];
+  return names[idx]||'next task';
+}
+
+// Map a record's last status to which task page to continue from.
+// Tasks done (by status): spell_storm_done=T1, pair_drop_done=T3, mind_check_done=T4, word_detective_done=T5.
+// We pick the FIRST task in the configured order that isn't done yet.
+function nextTaskPageFromStatus(status){
+  const pages={0:'task1.html',1:'task2.html',2:'task3.html',3:'task4.html',4:'task5.html'};
+  // Which task indices are already complete?
+  const done=new Set();
+  if(/spell_storm_done|pair_drop|mind_check|word_detective|all_tasks_complete/.test(status)) done.add(0); // T1 done if we got past it
+  if(/pair_drop_done|all_tasks_complete/.test(status)) done.add(2);
+  if(/mind_check_done|all_tasks_complete/.test(status)) done.add(3);
+  if(/word_detective_done|all_tasks_complete/.test(status)) done.add(4);
+  const order = taskOrder && taskOrder.length ? taskOrder : [0,1,2,3,4];
+  const enabled = taskEnabled || [true,true,true,true,true];
+  for(const idx of order){
+    if(enabled[idx] && !done.has(idx) && pages[idx]) return pages[idx];
+  }
+  return 'task1.html'; // fallback
+}
+
 // ---- Start session ----
 async function startSession(){
   const student = JSON.parse(sessionStorage.getItem('ds_student')||'{}');
@@ -779,7 +797,7 @@ async function startSession(){
   const to      = document.getElementById('selUnitTo').value;
   const showDef = document.getElementById('showDefinition').value;
   const order   = document.getElementById('wordOrder').value;
-  const repeat  = 1;   // Spell Storm reads each word once; students tap 🔊 to hear again
+  const repeat  = parseInt(document.getElementById('repeatCount').value) || 3;
   let task3Colloc = 20;
   const collocSel = document.getElementById('numCollocations').value;
   if(collocSel==='custom'){
@@ -863,14 +881,25 @@ async function startSession(){
   sessionStorage.removeItem('ds_session_word_ids');
   sessionStorage.removeItem('ds_quiz_words');
 
-  // Clear progress left from an earlier session in this tab
-  ['ds_t3_wait_end','ds_t3_fails','ds_t4_fails','ds_t5_fails','ds_t4_cooldown_until','ds_t5_cooldown_until','ds_display_mode']
-    .forEach(k=>sessionStorage.removeItem(k));
-
-  // Create record in sheet
+  // Create record in sheet — UNLESS we're resuming an existing one
   try {
-    // Word Partner rows were already being downloaded since the units were picked
-    const collocPromise = prefetchColloc(series, level, from, to);
+    if(resumeRecordId){
+      // RESUME: reuse the existing record, jump to the next unfinished task.
+      // Downstream tasks (3/4/5) read ds_words — set it from the rebuilt Task 1 list.
+      sessionStorage.setItem('ds_record_id', resumeRecordId);
+      sessionStorage.setItem('ds_words', JSON.stringify(task1Words));
+      hideLoading();
+      const nextPage = nextTaskPageFromStatus(resumeStatus);
+      window.location.href = nextPage;
+      return;
+    }
+
+    // Pre-fetch collocation rows NOW (in parallel with saveRecord) so Task 3/4/5
+    // can start instantly without waiting for the backend again.
+    const collocPromise = api({action:'getWords',series,level,
+      unit_from:from,unit_to:to,half:'all',mode:'all'})
+      .then(r=> (r && r.success) ? r.data : null)
+      .catch(()=>null);
 
     // Build the word-range string shown in Records, e.g. "1-50".
     // When a range was picked use it; otherwise it's 1 → total words in the selection.
@@ -884,14 +913,6 @@ async function startSession(){
     }
     const wordRange = wrFrom + '-' + wrTo;
 
-    // Everything needed to resume this session later (saved in Records col T)
-    const resumeData = JSON.stringify({
-      v: 1,
-      setup: setup,
-      task1_ids: task1Words.map(w=>w.word_id),
-      done: []
-    });
-
     const res = await api({
       action:       'saveRecord',
       student_id:   student.student_id||'',
@@ -904,7 +925,6 @@ async function startSession(){
       half:         'all',
       task:         'T1',
       word_range:   wordRange,
-      resume_data:  resumeData,
       status:       'in_progress'
     });
 
@@ -919,7 +939,8 @@ async function startSession(){
         eligible.forEach(w=>{const k=String(w.word).toLowerCase().trim();(byWord[k]=byWord[k]||[]).push(w);});
         let partners=Object.values(byWord).map(rows=>rows[Math.floor(Math.random()*rows.length)]);
         for(let i=partners.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[partners[i],partners[j]]=[partners[j],partners[i]];}
-        const nP = parseInt(task3Colloc)||20;
+        // Word partner count comes from Google Sheet Config (task3_word_count); default 20.
+        const nP = parseInt(config.task3_word_count)||20;
         const chosen = partners.slice(0, Math.min(nP, partners.length));
         if(chosen.length){
           sessionStorage.setItem('ds_session_words', JSON.stringify(chosen));
@@ -940,6 +961,95 @@ async function startSession(){
     hideLoading();
     showMsg('Connection error. Please try again.','error');
   }
+}
+
+// ---- Apply resume data ----
+// Set a <select>'s value by normalized match against its options
+// (handles whitespace/spacing/case differences between the Records sheet and Series_Levels sheet)
+function setSelectTrimmed(selectEl, rawValue){
+  const norm = s => String(s||'').replace(/\s+/g,' ').trim().toLowerCase();
+  const target = norm(rawValue);
+  if(!target) return false;
+  for(const opt of selectEl.options){
+    if(norm(opt.value) === target){ selectEl.value = opt.value; return true; }
+  }
+  return false;
+}
+
+async function applyResume(record){
+  showMsg('📌 Resuming your previous session...','success');
+  const dbg=[];
+
+  // 1. Series (levels populate synchronously inside onSeriesChange)
+  const serSel = document.getElementById('selSeries');
+  const seriesVal = record._series||record['Series']||record.series||'';
+  dbg.push('series-opts='+serSel.options.length);
+  if(!setSelectTrimmed(serSel, seriesVal)){
+    const available = Array.from(serSel.options).map(o=>'"'+o.value+'"').join(', ');
+    showMsg('⚠️ Series "'+seriesVal+'" not found. Options: '+available+'. Pick manually.','warn');
+    return;
+  }
+  onSeriesChange();
+  dbg.push('series-set='+serSel.value);
+
+  // 2. Level
+  const levelSel = document.getElementById('selLevel');
+  const levelVal = record._level||record['Level']||record.level||'';
+  if(!setSelectTrimmed(levelSel, levelVal)){
+    const available = Array.from(levelSel.options).map(o=>'"'+o.value+'"').join(', ');
+    showMsg('⚠️ Level "'+levelVal+'" not found. Options: '+available+'. Pick manually.','warn');
+    return;
+  }
+  dbg.push('level-set='+levelSel.value);
+
+  // 3. Units — WAIT for them to load (no fragile timeout)
+  await onLevelChange();
+  dbg.push('unit-opts='+document.getElementById('selUnitFrom').options.length);
+
+  const fromVal = String(record._unit_from||record['Unit_from']||record.unit_from||'').trim();
+  const toVal   = String(record._unit_to||record['Unit_to']||record.unit_to||'').trim();
+  const fromOk = setSelectTrimmed(document.getElementById('selUnitFrom'), fromVal);
+  const toOk   = setSelectTrimmed(document.getElementById('selUnitTo'), toVal);
+  if(!fromOk || !toOk){
+    const avail = Array.from(document.getElementById('selUnitFrom').options).map(o=>'"'+o.value+'"').join(', ');
+    showMsg('⚠️ Unit "'+fromVal+'"-"'+toVal+'" not found. Units: '+avail+'. Pick manually. ['+dbg.join('|')+']','warn');
+    return;
+  }
+
+  selectedHalf = String(record._half||record['Half']||record.half||'all').trim();
+  await onUnitChange();
+  const rid = record._record_id||record['Record ID']||record.record_id||'';
+  sessionStorage.setItem('ds_record_id', rid);
+  resumeRecordId = rid;
+  // Read progress from several possible sources, so resume works even if the backend
+  // didn't return the _status alias (e.g. Code.gs not redeployed yet).
+  let st = String(record._status||record['Status']||record.status||'').trim().toLowerCase();
+  // Backup: if status is blank, infer the furthest task from the "Task" column (T1..T5)
+  if(!st){
+    const taskCol = String(record._task||record['Task']||record.task||'').trim().toUpperCase();
+    const taskToStatus={T1:'spell_storm_done',T2:'spell_storm_done',T3:'pair_drop_done',T4:'mind_check_done',T5:'word_detective_done'};
+    st = taskToStatus[taskCol] || '';
+  }
+  resumeStatus = st;
+  sessionStorage.removeItem('ds_resume');
+
+  // Re-assert the values now AND again shortly after, in case a late async handler
+  // (e.g. word-count refresh) resets any dropdown on a slower device.
+  const reassert=()=>{
+    setSelectTrimmed(serSel, seriesVal);
+    setSelectTrimmed(levelSel, levelVal);
+    setSelectTrimmed(document.getElementById('selUnitFrom'), fromVal);
+    setSelectTrimmed(document.getElementById('selUnitTo'), toVal);
+    document.getElementById('btnStart').disabled = false;
+  };
+  reassert();
+  setTimeout(reassert, 600);
+  setTimeout(reassert, 1500);
+
+  const nextLabel = nextTaskLabelFromStatus(resumeStatus);
+  document.getElementById('btnStart').innerHTML = '▶ Continue to ' + nextLabel;
+  document.getElementById('btnStart').disabled = false;
+  showMsg('✅ Resumed! Press the green button to continue to ' + nextLabel + '.','success');
 }
 
 // ---- Lock back navigation ----
