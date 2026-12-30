@@ -577,7 +577,8 @@ function webSpeak(text,btn){
   window.recordId=recordId;
   if(!student.name||!setup.series){window.location.href='index.html';return;}
 
-  numPartners=parseInt(setup.task3_collocations)||12;
+  // Word partner count: Teacher Settings first, else Config sheet (task3_word_count), else default 20
+  numPartners = parseInt(setup.task3_collocations) || parseInt(config.task3_word_count) || 20;
   maxLives=parseInt(config.task3_lives)||5;
   lives=maxLives;
   gameSeconds=(parseInt(config.task3_timeout_minutes)||10)*60;
