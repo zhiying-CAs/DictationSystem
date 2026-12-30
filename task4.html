@@ -325,7 +325,7 @@ function sndWin(){[523,587,659,698,784,880,988,1047].forEach((f,i)=>tone(f,0.14,
     });
     const uniqueWordPartners=Object.values(byWord).map(rows=>rows[Math.floor(Math.random()*rows.length)]);
     shuffle(uniqueWordPartners);
-    const numC=parseInt(setup.task3_collocations)||parseInt(config.task3_word_count)||20;
+    const numC=parseInt(config.task3_word_count)||20;
     sessionWords=uniqueWordPartners.slice(0,Math.min(numC,uniqueWordPartners.length));
 
     if(sessionWords.length){
